@@ -150,20 +150,73 @@ namespace cppdlr2d {
     return {std::move(nodes), std::move(rf)};
   }
 
-  nda::matrix<double> interpolation_matrix(dlr3d_grid const &grid, nda::array_const_view<int, 2> targets) {
-    kernel gram(grid.rf, {grid.nodes, targets});
-    int n = grid.nodes.shape(0), k = targets.shape(0);
-    nda::matrix<double> a(n, n), w(k, n);
-    for (int i = 0; i < n; ++i)
-      for (int j = 0; j <= i; ++j) a(i, j) = a(j, i) = gram(i, j);
-    for (int i = 0; i < k; ++i)
-      for (int j = 0; j < n; ++j) w(i, j) = gram(n + i, j);
-    // Solve G_SS W^T = G_ST for all target rows together.
-    nda::vector<int> ipiv(n);
-    int info = nda::lapack::getrf(a, ipiv);
+  void factorize_dlr3d(dlr3d_grid const &grid, nda::matrix_view<double> lu, nda::vector_view<int> piv) {
+    long n = grid.basis_size();
+    if (n <= 0 || lu.shape(0) != n || lu.shape(1) != n || piv.size() != n)
+      throw std::invalid_argument("DLR3D factor dimensions do not match the basis");
+    kernel gram(grid.rf, {grid.nodes});
+    for (long i = 0; i < n; ++i)
+      for (long j = 0; j <= i; ++j) lu(i, j) = lu(j, i) = gram(i, j);
+    int info = nda::lapack::getrf(lu, piv);
     if (info != 0) throw std::runtime_error("DLR3D interpolation getrf failed, info=" + std::to_string(info));
-    info = nda::lapack::getrs(a, nda::transpose(w), ipiv);
-    if (info != 0) throw std::runtime_error("DLR3D interpolation getrs failed, info=" + std::to_string(info));
+  }
+
+  namespace {
+    void solve_gram(nda::matrix_const_view<double> lu, nda::vector_const_view<int> piv, nda::matrix_view<double, nda::F_layout> rhs) {
+      long n = rhs.shape(0);
+      if (lu.shape(0) != n || lu.shape(1) != n || piv.size() != n) throw std::invalid_argument("DLR3D solve dimensions do not match");
+      int info = nda::lapack::getrs(lu, rhs, piv);
+      if (info != 0) throw std::runtime_error("DLR3D interpolation getrs failed, info=" + std::to_string(info));
+    }
+
+    void cross_kernel(dlr3d_grid const &grid, nda::array_const_view<int, 2> targets, nda::matrix_view<double> block) {
+      kernel gram(grid.rf, {grid.nodes, targets});
+      long n = grid.basis_size();
+      for (long i = 0; i < targets.shape(0); ++i)
+        for (long j = 0; j < n; ++j) block(i, j) = gram(n + i, j);
+    }
+  } // namespace
+
+  dlr3d_fit::dlr3d_fit(dlr3d_grid const &g, nda::matrix_const_view<double> samples) : grid(g) {
+    long n = grid.basis_size();
+    nda::matrix<double> lu(n, n);
+    nda::vector<int> piv(n);
+    factorize_dlr3d(grid, lu, piv);
+    solve(samples, lu, piv);
+  }
+
+  dlr3d_fit::dlr3d_fit(dlr3d_grid const &g, nda::matrix_const_view<double> samples, nda::matrix_const_view<double> lu,
+                       nda::vector_const_view<int> piv) : grid(g) {
+    solve(samples, lu, piv);
+  }
+
+  void dlr3d_fit::solve(nda::matrix_const_view<double> samples, nda::matrix_const_view<double> lu, nda::vector_const_view<int> piv) {
+    if (samples.shape(0) != grid.nodes.shape(0) || samples.shape(1) == 0) throw std::invalid_argument("DLR3D expects one sample row per node");
+    coefficients = samples;
+    solve_gram(lu, piv, coefficients);
+  }
+
+  nda::matrix<double> dlr3d_fit::evaluate(nda::array_const_view<int, 2> targets, long block_size) const {
+    if (targets.shape(1) != 3 || block_size <= 0) throw std::invalid_argument("DLR3D expects PH triples and a positive block size");
+    long k = targets.shape(0);
+    nda::matrix<double> out(k, coefficients.shape(1)), scratch(std::min(block_size, k), grid.basis_size());
+    // K_TS (K_SS^{-1} Y) needs one solve per observable, not per target.
+    for (long i = 0; i < k; i += block_size) {
+      auto rows = nda::range(i, std::min(i + block_size, k));
+      auto block = scratch(nda::range(rows.size()), nda::range::all);
+      cross_kernel(grid, targets(rows, nda::range::all), block);
+      nda::blas::gemm(1., block, coefficients, 0., out(rows, nda::range::all));
+    }
+    return out;
+  }
+
+  nda::matrix<double> interpolation_matrix(dlr3d_grid const &grid, nda::array_const_view<int, 2> targets) {
+    long n = grid.basis_size();
+    nda::matrix<double> lu(n, n), w(targets.shape(0), n);
+    nda::vector<int> piv(n);
+    factorize_dlr3d(grid, lu, piv);
+    cross_kernel(grid, targets, w);
+    solve_gram(lu, piv, nda::transpose(w));
     return w;
   }
 } // namespace cppdlr2d

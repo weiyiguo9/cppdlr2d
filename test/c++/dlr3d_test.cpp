@@ -35,14 +35,24 @@ TEST(DLR3D, InterpolateOffGrid) {
   for (long i = 0; i < targets.shape(0); ++i)
     for (int j = 0; j < 3; ++j) targets(i, j) = missing[i][j];
   auto w = interpolation_matrix(grid, targets);
-  double worst = 0.;
+  nda::matrix<double> y(samples.size(), 2);
+  for (long j = 0; j < samples.size(); ++j) {
+    y(j, 0) = samples(j).real();
+    y(j, 1) = samples(j).imag();
+  }
+  auto reconstructed = dlr3d_fit(grid, y).evaluate(targets, 73);
+  double worst = 0., difference = 0.;
   for (long i = 0; i < targets.shape(0); ++i) {
     dcomplex v = 0;
     for (long j = 0; j < samples.size(); ++j) v += w(i, j) * samples(j);
     auto err = std::abs(v - value(targets(i, 0), targets(i, 1), targets(i, 2)));
+    auto delta = std::abs(v - dcomplex{reconstructed(i, 0), reconstructed(i, 1)});
     ASSERT_TRUE(std::isfinite(err));
+    ASSERT_TRUE(std::isfinite(delta));
     worst = std::max(worst, err);
+    difference = std::max(difference, delta);
   }
-  std::cout << "DLR3D held out=" << missing.size() << " max error/peak=" << worst / peak << '\n';
+  std::cout << "DLR3D held out=" << missing.size() << " max error/peak=" << worst / peak << " fit vs W/peak=" << difference / peak << '\n';
   EXPECT_LE(worst / peak, 1e-3);
+  EXPECT_LE(difference / peak, 1e-8);
 }
