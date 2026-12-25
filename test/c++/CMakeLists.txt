@@ -1,5 +1,6 @@
 # List of all tests
 set(all_tests
+  dlr3d_test.cpp
   hubatom_test.cpp
   coefs2eval_if_test.cpp
 )

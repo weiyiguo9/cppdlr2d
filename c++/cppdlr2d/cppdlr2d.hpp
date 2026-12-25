@@ -21,5 +21,6 @@
 #pragma once
 
 #include "dlr2d.hpp"
+#include "dlr3d.hpp"
 #include "polarization.hpp"
 #include "utils.hpp"
